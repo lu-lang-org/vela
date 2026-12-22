@@ -1,0 +1,185 @@
+// app.lu — `Vela` application builder, route groups, zero-socket test dispatcher,
+// and HTTP/1.1, TLS, and HTTP/2 (`h2c`) server entrypoints.
+
+import "std/http"
+
+/// The Vela web application.
+struct Vela {
+    routes: []Route
+    middlewares: []Middleware
+    not_found_handler: ?Handler
+}
+
+/// A prefixed route group with optional group-scoped middlewares.
+struct RouteGroup {
+    prefix: str
+    middlewares: []Middleware
+}
+
+/// Creates a new Vela application.
+pub fn new() -> Vela {
+    return Vela{
+        routes: [],
+        middlewares: [],
+        not_found_handler: none,
+    }
+}
+
+/// Registers a global middleware (runs in registration order around every route).
+fn (app: mut Vela) layer(mw: own Middleware) {
+    app.middlewares.push(mw)
+}
+
+/// Sets a custom `404 Not Found` handler.
+fn (app: mut Vela) not_found(handler: own Handler) {
+    app.not_found_handler = handler
+}
+
+/// Registers a route for an arbitrary HTTP method (`"*"` matches any method).
+fn (app: mut Vela) route(method: str, pattern: str, handler: own Handler) {
+    let norm = join_route_path("", pattern)
+    app.routes.push(Route{
+        method: method,
+        pattern: norm,
+        segs: compile_pattern(norm),
+        handler: handler,
+        middlewares: [],
+    })
+}
+
+fn (app: mut Vela) get(pattern: str, handler: own Handler) {
+    app.route("GET", pattern, handler)
+}
+
+fn (app: mut Vela) post(pattern: str, handler: own Handler) {
+    app.route("POST", pattern, handler)
+}
+
+fn (app: mut Vela) put(pattern: str, handler: own Handler) {
+    app.route("PUT", pattern, handler)
+}
+
+fn (app: mut Vela) patch(pattern: str, handler: own Handler) {
+    app.route("PATCH", pattern, handler)
+}
+
+fn (app: mut Vela) delete(pattern: str, handler: own Handler) {
+    app.route("DELETE", pattern, handler)
+}
+
+fn (app: mut Vela) options(pattern: str, handler: own Handler) {
+    app.route("OPTIONS", pattern, handler)
+}
+
+fn (app: mut Vela) head(pattern: str, handler: own Handler) {
+    app.route("HEAD", pattern, handler)
+}
+
+fn (app: mut Vela) all(pattern: str, handler: own Handler) {
+    app.route("*", pattern, handler)
+}
+
+/// Creates a route group with a shared URL prefix (e.g. `"/api/v1"`).
+pub fn group(prefix: str) -> RouteGroup {
+    return RouteGroup{ prefix: prefix, middlewares: [] }
+}
+
+/// Adds a middleware layer scoped only to routes registered through this `RouteGroup`.
+fn (g: mut RouteGroup) layer(mw: own Middleware) {
+    g.middlewares.push(mw)
+}
+
+/// Registers a route under the group's prefix and middlewares on `app`.
+fn (g: RouteGroup) route(app: mut Vela, method: str, pattern: str, handler: own Handler) {
+    let full = join_route_path(g.prefix, pattern)
+    app.routes.push(Route{
+        method: method,
+        pattern: full,
+        segs: compile_pattern(full),
+        handler: handler,
+        middlewares: g.middlewares.clone(),
+    })
+}
+
+fn (g: RouteGroup) get(app: mut Vela, pattern: str, handler: own Handler) {
+    g.route(mut app, "GET", pattern, handler)
+}
+
+fn (g: RouteGroup) post(app: mut Vela, pattern: str, handler: own Handler) {
+    g.route(mut app, "POST", pattern, handler)
+}
+
+fn (g: RouteGroup) put(app: mut Vela, pattern: str, handler: own Handler) {
+    g.route(mut app, "PUT", pattern, handler)
+}
+
+fn (g: RouteGroup) patch(app: mut Vela, pattern: str, handler: own Handler) {
+    g.route(mut app, "PATCH", pattern, handler)
+}
+
+fn (g: RouteGroup) delete(app: mut Vela, pattern: str, handler: own Handler) {
+    g.route(mut app, "DELETE", pattern, handler)
+}
+
+/// Dispatches a single `Request` directly in memory and returns a `Reply`
+/// (ideal for zero-socket unit tests).
+fn (app: Vela) dispatch(req: Request) -> Reply {
+    let m = router_match(app.routes, req.method, req.path)
+    let r = new_req(req.clone(), m.params)
+    if m.found {
+        let rt = app.routes[m.route_idx].clone()
+        var chain = app.middlewares.clone()
+        for gmw in rt.middlewares {
+            chain.push(gmw.clone())
+        }
+        return run_chain(r, chain, 0, rt.handler)
+    }
+    if m.allowed_methods.len() > 0 {
+        let allow_hdr = m.allowed_methods.join(", ")
+        return run_chain(r, app.middlewares, 0, fn(_req: Req) -> Reply {
+            return err_json(405, "method not allowed").header("allow", allow_hdr)
+        })
+    }
+    if let nf = app.not_found_handler {
+        return run_chain(r, app.middlewares, 0, nf)
+    }
+    return run_chain(r, app.middlewares, 0, fn(_req: Req) -> Reply {
+        return err_json(404, "not found")
+    })
+}
+
+/// Builds a synthetic `Request` for zero-socket unit testing (`app.dispatch(...)`).
+pub fn test_request(method: str, path: str, body: str, headers: map[str]str) -> Request {
+    return Request{
+        method: method,
+        path: path,
+        query: {},
+        headers: headers.clone(),
+        body: body,
+        socket: -1,
+    }
+}
+
+/// Starts the high-performance Thread-per-Core `kqueue`/`epoll` HTTP/1.1 server.
+fn (app: Vela) listen(addr: str) -> ! {
+    let snapshot = app.clone()
+    return http.serve(addr, fn(req: Request) -> Response {
+        return snapshot.dispatch(req).into_response()
+    })
+}
+
+/// Starts an HTTPS server with TLS 1.2/1.3 and automatic HTTP/2 (`h2`) ALPN negotiation.
+fn (app: Vela) listen_tls(addr: str, cert_path: str, key_path: str) -> ! {
+    let snapshot = app.clone()
+    return http.serve_tls(addr, cert_path, key_path, fn(req: Request) -> Response {
+        return snapshot.dispatch(req).into_response()
+    })
+}
+
+/// Starts a cleartext HTTP/2 (`h2c`, RFC 9113 prior knowledge) server.
+fn (app: Vela) listen_h2c(addr: str) -> ! {
+    let snapshot = app.clone()
+    return http.serve_h2c(addr, fn(req: Request) -> Response {
+        return snapshot.dispatch(req).into_response()
+    })
+}

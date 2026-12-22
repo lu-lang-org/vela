@@ -1,0 +1,66 @@
+// req.lu — Immutable-by-default incoming request (`Req`) for Vela.
+
+import "std/http"
+
+/// An incoming HTTP request enriched with matched route parameters and middleware values.
+struct Req {
+    raw: Request
+    params: map[str]str
+    values: map[str]str
+}
+
+/// Wraps a raw `std/http` `Request` with matched path parameters.
+pub fn new_req(raw: own Request, params: own map[str]str) -> Req {
+    return Req{
+        raw: raw,
+        params: params,
+        values: {},
+    }
+}
+
+/// HTTP method (`"GET"`, `"POST"`, ...).
+fn (r: Req) method() -> str {
+    return r.raw.method
+}
+
+/// Request path without query string (`"/users/42"`).
+fn (r: Req) path() -> str {
+    return r.raw.path
+}
+
+/// Raw request body.
+fn (r: Req) body() -> str {
+    return r.raw.body
+}
+
+/// Matched URL path parameter (`:id` or `*filepath`), or `""`.
+fn (r: Req) param(name: str) -> str {
+    return r.params.get(name) ?? ""
+}
+
+/// Query string parameter (`?page=2`), or `""`.
+fn (r: Req) query(name: str) -> str {
+    return r.raw.query.get(name) ?? ""
+}
+
+/// Query string parameter with a default fallback.
+fn (r: Req) query_or(name: str, fallback: str) -> str {
+    return r.raw.query.get(name) ?? fallback
+}
+
+/// Request header (lowercase lookup), or `""`.
+fn (r: Req) header(name: str) -> str {
+    return r.raw.headers.get(name) ?? ""
+}
+
+/// Reads a value attached by an upstream middleware, or `""`.
+fn (r: Req) get(key: str) -> str {
+    return r.values.get(key) ?? ""
+}
+
+/// Returns a new `Req` carrying an additional middleware-scoped key/value.
+fn (r: Req) with(key: str, value: str) -> Req {
+    var next = r.clone()
+    next.values.set(key, value)
+    return next
+}

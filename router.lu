@@ -1,0 +1,150 @@
+// router.lu — Segment router with static paths, `:param` parameters,
+// `*wildcard` catch-all routes, and automatic 405 Method Not Allowed detection.
+
+type Handler = fn(Req) -> Reply
+type Next = fn(Req) -> Reply
+type Middleware = fn(Req, Next) -> Reply
+
+struct RouteSeg {
+    /// 0 = static, 1 = :param, 2 = *wildcard
+    kind: int
+    text: str
+}
+
+struct Route {
+    method: str
+    pattern: str
+    segs: []RouteSeg
+    handler: Handler
+    middlewares: []Middleware
+}
+
+struct MatchResult {
+    found: bool
+    route_idx: int
+    params: map[str]str
+    allowed_methods: []str
+}
+
+/// Splits a URL path into normalized non-empty segments (`"/users/42/"` -> `["users", "42"]`).
+fn split_path_segs(path: str) -> []str {
+    var out: []str = []
+    for part in path.split("/") {
+        if part != "" {
+            out.push(part)
+        }
+    }
+    return out
+}
+
+/// Compiles a route pattern (`"/users/:id/files/*rest"`) into typed segments.
+fn compile_pattern(pattern: str) -> []RouteSeg {
+    var segs: []RouteSeg = []
+    for part in split_path_segs(pattern) {
+        if part.starts_with(":") {
+            segs.push(RouteSeg{ kind: 1, text: part.slice(1, part.len()) })
+        } else if part.starts_with("*") {
+            let wname = if part.len() > 1 { part.slice(1, part.len()) } else { "wildcard" }
+            segs.push(RouteSeg{ kind: 2, text: wname })
+            break
+        } else {
+            segs.push(RouteSeg{ kind: 0, text: part })
+        }
+    }
+    return segs
+}
+
+/// Joins a group prefix and route path cleanly (`"/api/v1"` + `"/users"` -> `"/api/v1/users"`).
+fn join_route_path(prefix: str, path: str) -> str {
+    var p = prefix.trim()
+    var s = path.trim()
+    if p == "" || p == "/" {
+        if s == "" {
+            return "/"
+        }
+        return if s.starts_with("/") { s } else { "/{s}" }
+    }
+    if p.ends_with("/") {
+        p = p.slice(0, p.len() - 1)
+    }
+    if !p.starts_with("/") {
+        p = "/{p}"
+    }
+    if s == "" || s == "/" {
+        return p
+    }
+    if !s.starts_with("/") {
+        s = "/{s}"
+    }
+    return "{p}{s}"
+}
+
+/// Attempts to match a compiled route against incoming path segments.
+fn match_route_segs(route_segs: []RouteSeg, path_segs: []str) -> ?map[str]str {
+    var params: map[str]str = {}
+    let rn = route_segs.len()
+    let pn = path_segs.len()
+    var i = 0
+    for i < rn {
+        let seg = route_segs[i].clone()
+        if seg.kind == 2 {
+            var rest: []str = []
+            for j in i..pn {
+                rest.push(path_segs[j])
+            }
+            params.set(seg.text, rest.join("/"))
+            return params
+        }
+        if i >= pn {
+            return none
+        }
+        let actual = path_segs[i]
+        if seg.kind == 0 {
+            if seg.text != actual {
+                return none
+            }
+        } else {
+            params.set(seg.text, actual)
+        }
+        i += 1
+    }
+    if rn != pn {
+        return none
+    }
+    return params
+}
+
+/// Resolves the best matching route (or collects `allowed_methods` for 405).
+fn router_match(routes: []Route, method: str, path: str) -> MatchResult {
+    let path_segs = split_path_segs(path)
+    var allowed: []str = []
+    for i in 0..routes.len() {
+        let r = routes[i].clone()
+        if let params = match_route_segs(r.segs, path_segs) {
+            if r.method == method || r.method == "*" {
+                return MatchResult{
+                    found: true,
+                    route_idx: i,
+                    params: params,
+                    allowed_methods: [],
+                }
+            }
+            var seen = false
+            for m in allowed {
+                if m == r.method {
+                    seen = true
+                    break
+                }
+            }
+            if !seen {
+                allowed.push(r.method)
+            }
+        }
+    }
+    return MatchResult{
+        found: false,
+        route_idx: -1,
+        params: {},
+        allowed_methods: allowed,
+    }
+}

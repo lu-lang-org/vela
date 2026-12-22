@@ -1,0 +1,134 @@
+// middleware.lu — Pure functional onion middleware pipeline (`fn(Req, Next) -> Reply`).
+
+import "std/crypto"
+import "std/metrics"
+import "std/time"
+
+/// Runs `middlewares[idx..]` around `final_handler` in onion order.
+fn run_chain(r: Req, middlewares: []Middleware, idx: int, final_handler: own Handler) -> Reply {
+    if idx >= middlewares.len() {
+        return final_handler(r)
+    }
+    let mw = middlewares[idx]
+    let mws = middlewares.clone()
+    let next_idx = idx + 1
+    return mw(r, fn(next_req: Req) -> Reply {
+        return run_chain(next_req, mws, next_idx, final_handler.clone())
+    })
+}
+
+/// Logs every request's method, path, status code, and latency in milliseconds.
+pub fn logger() -> Middleware {
+    return fn(r: Req, next: Next) -> Reply {
+        let t0 = time.unix_ms()
+        let method = r.method()
+        let path = r.path()
+        let rep = next(r)
+        let dt = time.unix_ms() - t0
+        print("[vela] {method} {path} -> {rep.status} ({dt}ms)")
+        return rep
+    }
+}
+
+/// Injects an RFC 9562 UUIDv7 `x-request-id` header and attaches `"request_id"` to `Req`.
+pub fn request_id() -> Middleware {
+    return fn(r: Req, next: Next) -> Reply {
+        let existing = r.header("x-request-id")
+        let id = if existing != "" { existing } else { crypto.uuid_v7() }
+        return next(r.with("request_id", id)).header("x-request-id", id)
+    }
+}
+
+/// Adds CORS headers and handles `OPTIONS` preflight requests with `204 No Content`.
+pub fn cors(allow_origin: str) -> Middleware {
+    return fn(r: Req, next: Next) -> Reply {
+        var rep = if r.method() == "OPTIONS" { no_content() } else { next(r) }
+        rep = rep.header("access-control-allow-origin", allow_origin)
+        rep = rep.header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        rep = rep.header("access-control-allow-headers", "Authorization, Content-Type, X-Request-Id")
+        return rep
+    }
+}
+
+/// Verifies `Authorization: Bearer <token>` using HS256 JWT (`std/crypto`).
+/// On success, attaches the decoded JSON payload at `r.get("jwt_payload")`.
+/// On failure, returns `401 Unauthorized`.
+pub fn jwt_auth(secret: str) -> Middleware {
+    return fn(r: Req, next: Next) -> Reply {
+        let auth = r.header("authorization")
+        if !auth.starts_with("Bearer ") {
+            return err_json(401, "missing bearer token")
+        }
+        let token = auth.slice(7, auth.len()).trim()
+        if let payload = crypto.jwt_verify_hs256(token, secret) {
+            return next(r.with("jwt_payload", payload))
+        }
+        return err_json(401, "invalid or expired token")
+    }
+}
+
+struct RateState {
+    window_sec: int
+    count: int
+}
+
+/// Thread-safe fixed-window rate limiter (`max_per_sec` requests per second).
+/// Returns `429 Too Many Requests` when exceeded.
+pub fn rate_limit(max_per_sec: int) -> Middleware {
+    let state = Mutex(RateState{ window_sec: 0, count: 0 })
+    return fn(r: Req, next: Next) -> Reply {
+        let now_sec = time.unix_ms() / 1000
+        let allowed = state.with(fn(st: mut RateState) -> bool {
+            if st.window_sec != now_sec {
+                st.window_sec = now_sec
+                st.count = 1
+                return true
+            }
+            if st.count >= max_per_sec {
+                return false
+            }
+            st.count += 1
+            return true
+        })
+        if !allowed {
+            return err_json(429, "rate limit exceeded").header("retry-after", "1")
+        }
+        return next(r)
+    }
+}
+
+/// Prometheus HTTP metrics collector (request counter + latency histogram).
+struct HttpMetrics {
+    requests_total: Counter
+    latency_ms: Histogram
+}
+
+/// Creates a Prometheus HTTP metrics collector.
+pub fn new_metrics() -> HttpMetrics {
+    return HttpMetrics{
+        requests_total: metrics.counter("vela_http_requests_total", "Total HTTP requests handled by Vela"),
+        latency_ms: metrics.histogram("vela_http_request_duration_ms", "HTTP request latency in milliseconds", [1, 5, 10, 25, 50, 100, 250, 1000]),
+    }
+}
+
+/// Middleware that records request count and latency into `HttpMetrics`.
+fn (m: HttpMetrics) middleware() -> Middleware {
+    let counter = m.requests_total.clone()
+    let hist = m.latency_ms.clone()
+    return fn(r: Req, next: Next) -> Reply {
+        let t0 = time.unix_ms()
+        let rep = next(r)
+        counter.inc()
+        hist.observe(time.unix_ms() - t0)
+        return rep
+    }
+}
+
+/// Handler that renders Prometheus exposition format 0.0.4 (mount at `GET /metrics`).
+fn (m: HttpMetrics) handler() -> Handler {
+    let counter = m.requests_total.clone()
+    let hist = m.latency_ms.clone()
+    return fn(_r: Req) -> Reply {
+        return text(200, counter.render() + hist.render())
+    }
+}

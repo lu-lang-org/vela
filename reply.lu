@@ -1,0 +1,99 @@
+// reply.lu — Composable HTTP response value (`Reply`) for Vela.
+
+import "std/http"
+
+/// A composable HTTP response with fluent header and status builders.
+struct Reply {
+    status: int
+    headers: map[str]str
+    body: str
+    content_type: str
+}
+
+/// Plain-text `Reply`.
+pub fn text(status: int, body: str) -> Reply {
+    return Reply{
+        status: status,
+        headers: {},
+        body: body,
+        content_type: "text/plain; charset=utf-8",
+    }
+}
+
+/// `200 OK` plain-text `Reply`.
+pub fn ok(body: str) -> Reply {
+    return text(200, body)
+}
+
+/// HTML `Reply`.
+pub fn html(status: int, body: str) -> Reply {
+    return Reply{
+        status: status,
+        headers: {},
+        body: body,
+        content_type: "text/html; charset=utf-8",
+    }
+}
+
+/// JSON `Reply` from a serialized JSON string.
+pub fn json(status: int, body: str) -> Reply {
+    return Reply{
+        status: status,
+        headers: {},
+        body: body,
+        content_type: "application/json",
+    }
+}
+
+/// `204 No Content` `Reply`.
+pub fn no_content() -> Reply {
+    return Reply{
+        status: 204,
+        headers: {},
+        body: "",
+        content_type: "",
+    }
+}
+
+/// HTTP redirect `Reply` (`302`, `301`, `307`, ...).
+pub fn redirect(status: int, location: str) -> Reply {
+    return Reply{
+        status: status,
+        headers: {"location": location},
+        body: "",
+        content_type: "",
+    }
+}
+
+/// Structured JSON error `Reply`: `{"error":"..."}`.
+pub fn err_json(status: int, message: str) -> Reply {
+    let escaped = message.split("\\").join("\\\\").split("\"").join("\\\"")
+    return json(status, "\{\"error\":\"{escaped}\"\}")
+}
+
+/// Attaches a response header and returns the updated `Reply`.
+fn (rep: Reply) header(name: str, value: str) -> Reply {
+    var out = rep.clone()
+    out.headers.set(name, value)
+    return out
+}
+
+/// Overrides the HTTP status code and returns the updated `Reply`.
+fn (rep: Reply) with_status(code: int) -> Reply {
+    var out = rep.clone()
+    out.status = code
+    return out
+}
+
+/// Converts a `Reply` into a `std/http` `Response`.
+fn (rep: Reply) into_response() -> Response {
+    return Response{
+        status: rep.status,
+        headers: rep.headers.clone(),
+        body: rep.body,
+        content_type: rep.content_type,
+        events: none,
+        chunks: none,
+        websocket: none,
+    }
+}

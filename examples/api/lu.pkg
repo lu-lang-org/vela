@@ -1,0 +1,9 @@
+package "vela_api_example" version "0.1.0"
+
+deps {
+    vela = path("../..") @ "0.1.0" allow [net, env]
+}
+
+replace {
+    vela => path("../..")
+}

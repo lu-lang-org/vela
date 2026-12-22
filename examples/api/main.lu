@@ -1,0 +1,40 @@
+// examples/api/main.lu — Example REST API built with Vela.
+// Run with: lu run examples/api/main.lu
+
+import "std/crypto"
+import "vela"
+
+fn main() -> ! {
+    let secret = "dev-secret-change-me"
+    var app = vela.new()
+
+    let metrics_col = vela.new_metrics()
+    app.layer(vela.logger())
+    app.layer(vela.request_id())
+    app.layer(vela.cors("*"))
+    app.layer(metrics_col.middleware())
+
+    app.get("/health", fn(_r: Req) -> Reply {
+        return vela.json(200, "\{\"status\":\"ok\"\}")
+    })
+
+    app.get("/metrics", metrics_col.handler())
+
+    app.get("/token", fn(_r: Req) -> Reply {
+        let tok = crypto.jwt_sign_hs256("\{\"sub\":\"user_1\",\"role\":\"admin\"\}", secret)
+        return vela.json(200, "\{\"token\":\"{tok}\"\}")
+    })
+
+    var v1 = vela.group("/api/v1")
+    v1.layer(vela.jwt_auth(secret))
+    v1.layer(vela.rate_limit(100))
+
+    v1.get(mut app, "/users/:id", fn(r: Req) -> Reply {
+        let id = r.param("id")
+        let req_id = r.get("request_id")
+        return vela.json(200, "\{\"id\":\"{id}\",\"request_id\":\"{req_id}\"\}")
+    })
+
+    print("Vela listening on http://127.0.0.1:8080")
+    app.listen("127.0.0.1:8080")?
+}

@@ -1,0 +1,127 @@
+// vela_test.lu — Comprehensive unit tests for Vela (zero-socket in-memory dispatch).
+
+import "std/crypto"
+
+test fn routing_static_params_and_wildcard() {
+    var app = new()
+    app.get("/health", fn(_r: Req) -> Reply {
+        return ok("ok")
+    })
+    app.get("/users/:id/posts/:post_id", fn(r: Req) -> Reply {
+        let uid = r.param("id")
+        let pid = r.param("post_id")
+        return json(200, "\{\"user\":\"{uid}\",\"post\":\"{pid}\"\}")
+    })
+    app.get("/static/*filepath", fn(r: Req) -> Reply {
+        return ok(r.param("filepath"))
+    })
+
+    let r1 = app.dispatch(test_request("GET", "/health", "", {}))
+    assert_eq(r1.status, 200)
+    assert_eq(r1.body, "ok")
+
+    let r2 = app.dispatch(test_request("GET", "/users/42/posts/99", "", {}))
+    assert_eq(r2.status, 200)
+    assert_eq(r2.body, "\{\"user\":\"42\",\"post\":\"99\"\}")
+
+    let r3 = app.dispatch(test_request("GET", "/static/js/app/main.js", "", {}))
+    assert_eq(r3.status, 200)
+    assert_eq(r3.body, "js/app/main.js")
+}
+
+test fn status_404_and_405_with_allow_header() {
+    var app = new()
+    app.get("/items", fn(_r: Req) -> Reply {
+        return ok("list")
+    })
+    app.post("/items", fn(_r: Req) -> Reply {
+        return text(201, "created")
+    })
+
+    let nf = app.dispatch(test_request("GET", "/missing", "", {}))
+    assert_eq(nf.status, 404)
+
+    let mna = app.dispatch(test_request("DELETE", "/items", "", {}))
+    assert_eq(mna.status, 405)
+    let allow = mna.headers.get("allow") ?? ""
+    assert_eq(allow, "GET, POST")
+}
+
+test fn groups_and_onion_middleware_order() {
+    var app = new()
+    app.layer(fn(r: Req, next: Next) -> Reply {
+        let rep = next(r.with("trace", "global"))
+        return rep.header("x-order", "global")
+    })
+
+    var api = group("/api/v1")
+    api.layer(fn(r: Req, next: Next) -> Reply {
+        let prev = r.get("trace")
+        return next(r.with("trace", "{prev}>group"))
+    })
+    api.get(mut app, "/ping", fn(r: Req) -> Reply {
+        return ok(r.get("trace"))
+    })
+
+    let rep = app.dispatch(test_request("GET", "/api/v1/ping", "", {}))
+    assert_eq(rep.status, 200)
+    assert_eq(rep.body, "global>group")
+    assert_eq(rep.headers.get("x-order") ?? "", "global")
+}
+
+test fn cors_and_request_id_middleware() {
+    var app = new()
+    app.layer(request_id())
+    app.layer(cors("https://lu-lang.org"))
+    app.get("/hello", fn(r: Req) -> Reply {
+        return ok(r.get("request_id"))
+    })
+
+    let pre = app.dispatch(test_request("OPTIONS", "/hello", "", {}))
+    assert_eq(pre.status, 204)
+    assert_eq(pre.headers.get("access-control-allow-origin") ?? "", "https://lu-lang.org")
+
+    let get_rep = app.dispatch(test_request("GET", "/hello", "", {}))
+    assert_eq(get_rep.status, 200)
+    let rid = get_rep.headers.get("x-request-id") ?? ""
+    assert_eq(rid.len(), 36)
+    assert_eq(get_rep.body, rid)
+}
+
+test fn jwt_auth_rate_limit_and_metrics() {
+    let secret = "vela-test-secret"
+    var app = new()
+    let m = new_metrics()
+    app.layer(m.middleware())
+    app.get("/metrics", m.handler())
+
+    var priv = group("/private")
+    priv.layer(jwt_auth(secret))
+    priv.layer(rate_limit(2))
+    priv.get(mut app, "/me", fn(r: Req) -> Reply {
+        return json(200, r.get("jwt_payload"))
+    })
+
+    // Missing token -> 401
+    let r_unauth = app.dispatch(test_request("GET", "/private/me", "", {}))
+    assert_eq(r_unauth.status, 401)
+
+    // Valid token -> 200 twice, then 429 on 3rd call in the same second
+    let tok = crypto.jwt_sign_hs256("\{\"sub\":\"edu\"\}", secret)
+    let auth_hdr = {"authorization": "Bearer {tok}"}
+
+    let r_ok1 = app.dispatch(test_request("GET", "/private/me", "", auth_hdr))
+    assert_eq(r_ok1.status, 200)
+    assert_eq(r_ok1.body, "\{\"sub\":\"edu\"\}")
+
+    let r_ok2 = app.dispatch(test_request("GET", "/private/me", "", auth_hdr))
+    assert_eq(r_ok2.status, 200)
+
+    let r_lim = app.dispatch(test_request("GET", "/private/me", "", auth_hdr))
+    assert_eq(r_lim.status, 429)
+
+    // Prometheus metrics endpoint
+    let r_met = app.dispatch(test_request("GET", "/metrics", "", {}))
+    assert_eq(r_met.status, 200)
+    assert(r_met.body.contains("vela_http_requests_total 4"))
+}
