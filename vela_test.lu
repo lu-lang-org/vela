@@ -1,32 +1,33 @@
-// vela_test.lu — Comprehensive unit tests for Vela (zero-socket in-memory dispatch).
+// vela_test.lu — Comprehensive unit tests for Vela v0.2.0 (zero-socket in-memory dispatch).
 
 import "std/crypto"
 
 test fn routing_static_params_and_wildcard() {
     var app = new()
-    app.get("/health", fn(_r: Req) -> Reply {
-        return ok("ok")
-    })
+    app.get("/healthz", healthz())
+    app.get("/readyz", readyz())
     app.get("/users/:id/posts/:post_id", fn(r: Req) -> Reply {
-        let uid = r.param("id")
-        let pid = r.param("post_id")
-        return json(200, "\{\"user\":\"{uid}\",\"post\":\"{pid}\"\}")
+        let uid = r.param_int("id") ?? -1
+        let pid = r.param_int("post_id") ?? -1
+        return json(200, "\{\"user\":{uid},\"post\":{pid}\}")
     })
     app.get("/static/*filepath", fn(r: Req) -> Reply {
         return ok(r.param("filepath"))
     })
 
-    let r1 = app.dispatch(test_request("GET", "/health", "", {}))
+    let r1 = app.dispatch(test_request("GET", "/healthz", "", {}))
     assert_eq(r1.status, 200)
-    assert_eq(r1.body, "ok")
+    assert_eq(r1.body, "\{\"status\":\"ok\"\}")
 
     let r2 = app.dispatch(test_request("GET", "/users/42/posts/99", "", {}))
     assert_eq(r2.status, 200)
-    assert_eq(r2.body, "\{\"user\":\"42\",\"post\":\"99\"\}")
+    assert_eq(r2.body, "\{\"user\":42,\"post\":99\}")
 
     let r3 = app.dispatch(test_request("GET", "/static/js/app/main.js", "", {}))
     assert_eq(r3.status, 200)
     assert_eq(r3.body, "js/app/main.js")
+
+    assert_eq(app.routes_list().len(), 4)
 }
 
 test fn status_404_and_405_with_allow_header() {
@@ -43,57 +44,155 @@ test fn status_404_and_405_with_allow_header() {
 
     let mna = app.dispatch(test_request("DELETE", "/items", "", {}))
     assert_eq(mna.status, 405)
-    let allow = mna.headers.get("allow") ?? ""
-    assert_eq(allow, "GET, POST")
+    assert_eq(mna.headers.get("allow") ?? "", "GET, POST")
 }
 
-test fn groups_and_onion_middleware_order() {
+test fn nested_subgroups_and_onion_middleware_order() {
     var app = new()
-    app.layer(fn(r: Req, next: Next) -> Reply {
-        let rep = next(r.with("trace", "global"))
-        return rep.header("x-order", "global")
+    app.layer(fn(r: Req, next: own Next) -> Reply {
+        return next(r.with("trace", "global")).header("x-order", "global")
     })
 
-    var api = group("/api/v1")
-    api.layer(fn(r: Req, next: Next) -> Reply {
+    var api = group("/api")
+    api.layer(fn(r: Req, next: own Next) -> Reply {
         let prev = r.get("trace")
-        return next(r.with("trace", "{prev}>group"))
+        return next(r.with("trace", "{prev}>api"))
     })
-    api.get(mut app, "/ping", fn(r: Req) -> Reply {
+
+    var v1 = api.subgroup("/v1")
+    v1.layer(fn(r: Req, next: own Next) -> Reply {
+        let prev = r.get("trace")
+        return next(r.with("trace", "{prev}>v1"))
+    })
+    v1.get(mut app, "/ping", fn(r: Req) -> Reply {
         return ok(r.get("trace"))
     })
 
     let rep = app.dispatch(test_request("GET", "/api/v1/ping", "", {}))
     assert_eq(rep.status, 200)
-    assert_eq(rep.body, "global>group")
+    assert_eq(rep.body, "global>api>v1")
     assert_eq(rep.headers.get("x-order") ?? "", "global")
 }
 
-test fn cors_and_request_id_middleware() {
+test fn cookies_form_query_and_client_helpers() {
     var app = new()
-    app.layer(request_id())
-    app.layer(cors("https://lu-lang.org"))
-    app.get("/hello", fn(r: Req) -> Reply {
-        return ok(r.get("request_id"))
+    app.post("/submit", fn(r: Req) -> Reply {
+        let f = r.form()
+        let name = f.get("name") ?? ""
+        let page = r.query_int("page") ?? 0
+        let dbg = r.query_bool("debug")
+        let sess = r.cookie("sid")
+        let ip = r.client_ip()
+        let c = cookie("sid", "abc123").with_max_age(3600).with_secure(true)
+        return ok("{name}|{page}|{dbg}|{sess}|{ip}").set_cookie(c)
+    })
+    app.get("/logout", fn(_r: Req) -> Reply {
+        return no_content().clear_cookie("sid")
+    })
+    app.get("/dl", fn(_r: Req) -> Reply {
+        return download("report.csv", "text/csv", "a,b\n1,2\n")
     })
 
-    let pre = app.dispatch(test_request("OPTIONS", "/hello", "", {}))
+    let hdrs = {
+        "cookie": "theme=dark; sid=old99",
+        "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+    }
+    let req = test_request_query("POST", "/submit", {"page": "3", "debug": "true"}, "name=Edu+Camacho", hdrs)
+    let rep = app.dispatch(req)
+    assert_eq(rep.status, 200)
+    assert_eq(rep.body, "Edu Camacho|3|true|old99|203.0.113.9")
+    let sc = rep.headers.get("set-cookie") ?? ""
+    assert(sc.contains("sid=abc123"))
+    assert(sc.contains("Max-Age=3600"))
+    assert(sc.contains("HttpOnly"))
+    assert(sc.contains("Secure"))
+
+    let lo = app.dispatch(test_request("GET", "/logout", "", {}))
+    assert_eq(lo.status, 204)
+    assert((lo.headers.get("set-cookie") ?? "").contains("Max-Age=0"))
+
+    let dl = app.dispatch(test_request("GET", "/dl", "", {}))
+    assert_eq(dl.status, 200)
+    assert_eq(dl.headers.get("content-disposition") ?? "", "attachment; filename=\"report.csv\"")
+}
+
+test fn security_headers_body_limit_etag_and_cache() {
+    var app = new()
+    app.layer(security_headers())
+    app.layer(body_limit(10))
+    app.layer(etag())
+    app.layer(cache_control("public, max-age=60"))
+    app.get("/doc", fn(_r: Req) -> Reply {
+        return ok("hello world")
+    })
+    app.post("/upload", fn(r: Req) -> Reply {
+        return ok(r.body())
+    })
+
+    let r1 = app.dispatch(test_request("GET", "/doc", "", {}))
+    assert_eq(r1.status, 200)
+    assert_eq(r1.headers.get("x-content-type-options") ?? "", "nosniff")
+    assert_eq(r1.headers.get("x-frame-options") ?? "", "DENY")
+    assert_eq(r1.headers.get("cache-control") ?? "", "public, max-age=60")
+    let tag = r1.headers.get("etag") ?? ""
+    assert(tag.starts_with("W/\""))
+
+    // Matching If-None-Match -> 304 Not Modified
+    let r2 = app.dispatch(test_request("GET", "/doc", "", {"if-none-match": tag}))
+    assert_eq(r2.status, 304)
+    assert_eq(r2.body, "")
+
+    // Body limit exceeded -> 413
+    let big = app.dispatch(test_request("POST", "/upload", "0123456789abcdef", {}))
+    assert_eq(big.status, 413)
+}
+
+test fn basic_auth_cors_request_id_and_recover() {
+    var app = new()
+    app.layer(recover())
+    app.layer(request_id())
+    app.layer(cors("https://lu-lang.org"))
+
+    var admin = group("/admin")
+    admin.layer(basic_auth("root", "s3cr3t"))
+    admin.get(mut app, "/panel", fn(r: Req) -> Reply {
+        return ok(r.get("basic_user"))
+    })
+
+    app.get("/boom", fn(_r: Req) -> Reply {
+        panic("simulated failure")
+        return ok("unreachable")
+    })
+
+    let pre = app.dispatch(test_request("OPTIONS", "/admin/panel", "", {}))
     assert_eq(pre.status, 204)
     assert_eq(pre.headers.get("access-control-allow-origin") ?? "", "https://lu-lang.org")
 
-    let get_rep = app.dispatch(test_request("GET", "/hello", "", {}))
-    assert_eq(get_rep.status, 200)
-    let rid = get_rep.headers.get("x-request-id") ?? ""
-    assert_eq(rid.len(), 36)
-    assert_eq(get_rep.body, rid)
+    // Basic auth missing -> 401 with WWW-Authenticate
+    let no_auth = app.dispatch(test_request("GET", "/admin/panel", "", {}))
+    assert_eq(no_auth.status, 401)
+    assert((no_auth.headers.get("www-authenticate") ?? "").starts_with("Basic "))
+
+    // Basic auth valid -> 200
+    let cred = crypto.base64_encode("root:s3cr3t")
+    let ok_auth = app.dispatch(test_request("GET", "/admin/panel", "", {"authorization": "Basic {cred}"}))
+    assert_eq(ok_auth.status, 200)
+    assert_eq(ok_auth.body, "root")
+    assert_eq((ok_auth.headers.get("x-request-id") ?? "").len(), 36)
+
+    // Panic recovery -> 500 JSON
+    let rec = app.dispatch(test_request("GET", "/boom", "", {}))
+    assert_eq(rec.status, 500)
+    assert(rec.body.contains("internal server error"))
 }
 
-test fn jwt_auth_rate_limit_and_metrics() {
+test fn jwt_auth_rate_limit_metrics_and_static_safety() {
     let secret = "vela-test-secret"
     var app = new()
     let m = new_metrics()
     app.layer(m.middleware())
     app.get("/metrics", m.handler())
+    app.static_dir("/assets", ".")
 
     var priv = group("/private")
     priv.layer(jwt_auth(secret))
@@ -102,11 +201,14 @@ test fn jwt_auth_rate_limit_and_metrics() {
         return json(200, r.get("jwt_payload"))
     })
 
+    // Path traversal blocked with 400
+    let trav = app.dispatch(test_request("GET", "/assets/../../etc/passwd", "", {}))
+    assert_eq(trav.status, 400)
+
     // Missing token -> 401
     let r_unauth = app.dispatch(test_request("GET", "/private/me", "", {}))
     assert_eq(r_unauth.status, 401)
 
-    // Valid token -> 200 twice, then 429 on 3rd call in the same second
     let tok = crypto.jwt_sign_hs256("\{\"sub\":\"edu\"\}", secret)
     let auth_hdr = {"authorization": "Bearer {tok}"}
 
@@ -120,8 +222,7 @@ test fn jwt_auth_rate_limit_and_metrics() {
     let r_lim = app.dispatch(test_request("GET", "/private/me", "", auth_hdr))
     assert_eq(r_lim.status, 429)
 
-    // Prometheus metrics endpoint
     let r_met = app.dispatch(test_request("GET", "/metrics", "", {}))
     assert_eq(r_met.status, 200)
-    assert(r_met.body.contains("vela_http_requests_total 4"))
+    assert(r_met.body.contains("vela_http_requests_total 5"))
 }

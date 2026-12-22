@@ -1,7 +1,7 @@
 package "vela_api_example" version "0.1.0"
 
 deps {
-    vela = path("../..") @ "0.1.0" allow [net, env]
+    vela = path("../..") @ "0.2.0" allow [net, fs.read]
 }
 
 replace {

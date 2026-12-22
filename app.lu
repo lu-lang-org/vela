@@ -1,5 +1,5 @@
-// app.lu — `Vela` application builder, route groups, zero-socket test dispatcher,
-// and HTTP/1.1, TLS, and HTTP/2 (`h2c`) server entrypoints.
+// app.lu — `Vela` application builder, nested route groups, static file mounting,
+// route introspection, zero-socket test dispatcher, and HTTP/1.1, TLS, and HTTP/2 (`h2c`) servers.
 
 import "std/http"
 
@@ -79,9 +79,39 @@ fn (app: mut Vela) all(pattern: str, handler: own Handler) {
     app.route("*", pattern, handler)
 }
 
+/// Mounts a static directory at `url_prefix` (e.g. `app.static_dir("/assets", "./public")`).
+fn (app: mut Vela) static_dir(url_prefix: str, fs_root: str) {
+    let pattern = join_route_path(url_prefix, "/*filepath")
+    app.get(pattern, static_handler(fs_root))
+}
+
+/// Returns a formatted list of all registered routes (`"GET /api/v1/users/:id"`).
+fn (app: Vela) routes_list() -> []str {
+    var out: []str = []
+    for r in app.routes {
+        out.push("{r.method} {r.pattern}")
+    }
+    return out
+}
+
+/// Prints all registered routes in a clean startup table.
+fn (app: Vela) print_routes() {
+    for line in app.routes_list() {
+        print("  {line}")
+    }
+}
+
 /// Creates a route group with a shared URL prefix (e.g. `"/api/v1"`).
 pub fn group(prefix: str) -> RouteGroup {
     return RouteGroup{ prefix: prefix, middlewares: [] }
+}
+
+/// Creates a nested subgroup inheriting this group's prefix and middlewares.
+fn (g: RouteGroup) subgroup(prefix: str) -> RouteGroup {
+    return RouteGroup{
+        prefix: join_route_path(g.prefix, prefix),
+        middlewares: g.middlewares.clone(),
+    }
 }
 
 /// Adds a middleware layer scoped only to routes registered through this `RouteGroup`.
@@ -154,6 +184,18 @@ pub fn test_request(method: str, path: str, body: str, headers: map[str]str) -> 
         method: method,
         path: path,
         query: {},
+        headers: headers.clone(),
+        body: body,
+        socket: -1,
+    }
+}
+
+/// Builds a synthetic `Request` with query parameters for unit testing.
+pub fn test_request_query(method: str, path: str, query: map[str]str, body: str, headers: map[str]str) -> Request {
+    return Request{
+        method: method,
+        path: path,
+        query: query.clone(),
         headers: headers.clone(),
         body: body,
         socket: -1,

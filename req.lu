@@ -1,6 +1,7 @@
-// req.lu — Immutable-by-default incoming request (`Req`) for Vela.
+// req.lu — Immutable-by-default incoming request (`Req`) with typed extractors for Vela.
 
 import "std/http"
+import "std/url"
 
 /// An incoming HTTP request enriched with matched route parameters and middleware values.
 struct Req {
@@ -33,9 +34,23 @@ fn (r: Req) body() -> str {
     return r.raw.body
 }
 
+/// Underlying `std/http` `Request` (for WebSocket upgrades and low-level inspection).
+fn (r: Req) raw_request() -> Request {
+    return r.raw.clone()
+}
+
 /// Matched URL path parameter (`:id` or `*filepath`), or `""`.
 fn (r: Req) param(name: str) -> str {
     return r.params.get(name) ?? ""
+}
+
+/// Matched URL path parameter parsed as an integer, or `none`.
+fn (r: Req) param_int(name: str) -> ?int {
+    let raw = r.param(name)
+    if raw == "" {
+        return none
+    }
+    return raw.parse_int()
 }
 
 /// Query string parameter (`?page=2`), or `""`.
@@ -48,9 +63,99 @@ fn (r: Req) query_or(name: str, fallback: str) -> str {
     return r.raw.query.get(name) ?? fallback
 }
 
+/// Query string parameter parsed as an integer, or `none`.
+fn (r: Req) query_int(name: str) -> ?int {
+    let raw = r.query(name)
+    if raw == "" {
+        return none
+    }
+    return raw.parse_int()
+}
+
+/// Query string parameter interpreted as a boolean (`"1"`, `"true"`, `"yes"`).
+fn (r: Req) query_bool(name: str) -> bool {
+    let v = r.query(name)
+    return v == "1" || v == "true" || v == "yes"
+}
+
 /// Request header (lowercase lookup), or `""`.
 fn (r: Req) header(name: str) -> str {
     return r.raw.headers.get(name) ?? ""
+}
+
+/// Extracts the token from `Authorization: Bearer <token>`, or `none`.
+fn (r: Req) bearer_token() -> ?str {
+    let auth = r.header("authorization")
+    if !auth.starts_with("Bearer ") {
+        return none
+    }
+    let tok = auth.slice(7, auth.len()).trim()
+    if tok == "" {
+        return none
+    }
+    return tok
+}
+
+/// Returns the best-effort client IP from `x-forwarded-for` or `x-real-ip`.
+fn (r: Req) client_ip() -> str {
+    let xff = r.header("x-forwarded-for")
+    if xff != "" {
+        let parts = xff.split(",")
+        return parts[0].trim()
+    }
+    let real_ip = r.header("x-real-ip")
+    if real_ip != "" {
+        return real_ip.trim()
+    }
+    return "127.0.0.1"
+}
+
+/// Returns `true` if `Content-Type` indicates JSON (`application/json`).
+fn (r: Req) is_json() -> bool {
+    return r.header("content-type").contains("application/json")
+}
+
+/// Returns `true` if the `Accept` header accepts `mime` (or `*/*` / absent).
+fn (r: Req) accepts(mime: str) -> bool {
+    let acc = r.header("accept")
+    return acc == "" || acc.contains("*/*") || acc.contains(mime)
+}
+
+/// Parses all incoming cookies from the `Cookie` header.
+fn (r: Req) cookies() -> map[str]str {
+    return parse_cookie_header(r.header("cookie"))
+}
+
+/// Returns a single incoming cookie value by name, or `""`.
+fn (r: Req) cookie(name: str) -> str {
+    let all = r.cookies()
+    return all.get(name) ?? ""
+}
+
+/// Parses an `application/x-www-form-urlencoded` request body into a map.
+fn (r: Req) form() -> map[str]str {
+    var out: map[str]str = {}
+    if r.raw.body.trim() == "" {
+        return out
+    }
+    for pair in r.raw.body.split("&") {
+        if pair == "" {
+            continue
+        }
+        if let eq = pair.find("=") {
+            let k = url.decode(pair.slice(0, eq).split("+").join(" "))
+            let v = url.decode(pair.slice(eq + 1, pair.len()).split("+").join(" "))
+            if k != "" {
+                out.set(k, v)
+            }
+        } else {
+            let k = url.decode(pair.split("+").join(" "))
+            if k != "" {
+                out.set(k, "")
+            }
+        }
+    }
+    return out
 }
 
 /// Reads a value attached by an upstream middleware, or `""`.

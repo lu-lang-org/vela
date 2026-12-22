@@ -1,0 +1,112 @@
+// cookies.lu — RFC 6265 Cookie parser and `Set-Cookie` builder for Vela.
+
+/// An HTTP cookie to be sent via `Set-Cookie`.
+struct Cookie {
+    name: str
+    value: str
+    path: str
+    domain: str
+    max_age: int
+    has_max_age: bool
+    http_only: bool
+    secure: bool
+    same_site: str
+}
+
+/// Creates a new `Cookie` with safe defaults (`Path=/`, `HttpOnly=true`, `SameSite=Lax`).
+pub fn cookie(name: str, value: str) -> Cookie {
+    return Cookie{
+        name: name,
+        value: value,
+        path: "/",
+        domain: "",
+        max_age: 0,
+        has_max_age: false,
+        http_only: true,
+        secure: false,
+        same_site: "Lax",
+    }
+}
+
+fn (c: Cookie) with_path(path: str) -> Cookie {
+    var out = c.clone()
+    out.path = path
+    return out
+}
+
+fn (c: Cookie) with_domain(domain: str) -> Cookie {
+    var out = c.clone()
+    out.domain = domain
+    return out
+}
+
+fn (c: Cookie) with_max_age(seconds: int) -> Cookie {
+    var out = c.clone()
+    out.max_age = seconds
+    out.has_max_age = true
+    return out
+}
+
+fn (c: Cookie) with_http_only(flag: bool) -> Cookie {
+    var out = c.clone()
+    out.http_only = flag
+    return out
+}
+
+fn (c: Cookie) with_secure(flag: bool) -> Cookie {
+    var out = c.clone()
+    out.secure = flag
+    return out
+}
+
+fn (c: Cookie) with_same_site(mode: str) -> Cookie {
+    var out = c.clone()
+    out.same_site = mode
+    return out
+}
+
+/// Formats a `Cookie` into an RFC 6265 `Set-Cookie` header value.
+fn format_set_cookie(c: Cookie) -> str {
+    var out = "{c.name}={c.value}"
+    if c.path != "" {
+        out += "; Path={c.path}"
+    }
+    if c.domain != "" {
+        out += "; Domain={c.domain}"
+    }
+    if c.has_max_age {
+        out += "; Max-Age={c.max_age}"
+    }
+    if c.http_only {
+        out += "; HttpOnly"
+    }
+    if c.secure {
+        out += "; Secure"
+    }
+    if c.same_site != "" {
+        out += "; SameSite={c.same_site}"
+    }
+    return out
+}
+
+/// Parses an incoming `Cookie: a=1; b=2` header into a map.
+fn parse_cookie_header(header: str) -> map[str]str {
+    var out: map[str]str = {}
+    if header.trim() == "" {
+        return out
+    }
+    for part in header.split(";") {
+        let trimmed = part.trim()
+        if trimmed == "" {
+            continue
+        }
+        if let eq = trimmed.find("=") {
+            let k = trimmed.slice(0, eq).trim()
+            let v = trimmed.slice(eq + 1, trimmed.len()).trim()
+            if k != "" {
+                out.set(k, v)
+            }
+        }
+    }
+    return out
+}

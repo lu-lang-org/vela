@@ -3,7 +3,7 @@
 
 type Handler = fn(Req) -> Reply
 type Next = fn(Req) -> Reply
-type Middleware = fn(Req, Next) -> Reply
+type Middleware = fn(Req, own Next) -> Reply
 
 struct RouteSeg {
     /// 0 = static, 1 = :param, 2 = *wildcard

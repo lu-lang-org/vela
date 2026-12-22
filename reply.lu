@@ -1,13 +1,15 @@
-// reply.lu — Composable HTTP response value (`Reply`) for Vela.
+// reply.lu — Composable HTTP response value (`Reply`) for Vela, supporting
+// text, JSON, HTML, cookies, file downloads, SSE, chunked streaming, and WebSockets.
 
 import "std/http"
 
-/// A composable HTTP response with fluent header and status builders.
+/// A composable HTTP response with fluent header, cookie, and status builders.
 struct Reply {
     status: int
     headers: map[str]str
     body: str
     content_type: str
+    raw_override: ?Response
 }
 
 /// Plain-text `Reply`.
@@ -17,6 +19,7 @@ pub fn text(status: int, body: str) -> Reply {
         headers: {},
         body: body,
         content_type: "text/plain; charset=utf-8",
+        raw_override: none,
     }
 }
 
@@ -32,6 +35,7 @@ pub fn html(status: int, body: str) -> Reply {
         headers: {},
         body: body,
         content_type: "text/html; charset=utf-8",
+        raw_override: none,
     }
 }
 
@@ -42,6 +46,7 @@ pub fn json(status: int, body: str) -> Reply {
         headers: {},
         body: body,
         content_type: "application/json",
+        raw_override: none,
     }
 }
 
@@ -52,6 +57,7 @@ pub fn no_content() -> Reply {
         headers: {},
         body: "",
         content_type: "",
+        raw_override: none,
     }
 }
 
@@ -62,6 +68,53 @@ pub fn redirect(status: int, location: str) -> Reply {
         headers: {"location": location},
         body: "",
         content_type: "",
+        raw_override: none,
+    }
+}
+
+/// File download `Reply` setting `Content-Disposition: attachment; filename="..."`.
+pub fn download(filename: str, content_type: str, body: str) -> Reply {
+    let safe_name = filename.split("\"").join("").split("\r").join("").split("\n").join("")
+    return Reply{
+        status: 200,
+        headers: {"content-disposition": "attachment; filename=\"{safe_name}\""},
+        body: body,
+        content_type: content_type,
+        raw_override: none,
+    }
+}
+
+/// Server-Sent Events (`text/event-stream`) streaming `Reply`.
+pub fn sse(events: own chan[str]) -> Reply {
+    return Reply{
+        status: 200,
+        headers: {},
+        body: "",
+        content_type: "text/event-stream",
+        raw_override: http.sse(events),
+    }
+}
+
+/// Chunked HTTP/1.1 & HTTP/2 `DATA` streaming `Reply`.
+pub fn stream(status: int, content_type: str, chunks: own chan[str]) -> Reply {
+    return Reply{
+        status: status,
+        headers: {},
+        body: "",
+        content_type: content_type,
+        raw_override: http.stream(status, content_type, chunks),
+    }
+}
+
+/// Upgrades the request to a WebSocket (RFC 6455 text & binary frames).
+pub fn ws(r: Req, handler: own fn(WebSocket)) -> Reply {
+    let upgraded = http.upgrade(r.raw_request(), handler)
+    return Reply{
+        status: upgraded.status,
+        headers: {},
+        body: "",
+        content_type: "",
+        raw_override: upgraded,
     }
 }
 
@@ -78,6 +131,17 @@ fn (rep: Reply) header(name: str, value: str) -> Reply {
     return out
 }
 
+/// Attaches a `Set-Cookie` header from a `Cookie` builder.
+fn (rep: Reply) set_cookie(c: Cookie) -> Reply {
+    return rep.header("set-cookie", format_set_cookie(c))
+}
+
+/// Expires an existing cookie immediately (`Max-Age=0`).
+fn (rep: Reply) clear_cookie(name: str) -> Reply {
+    let expired = cookie(name, "").with_max_age(0)
+    return rep.set_cookie(expired)
+}
+
 /// Overrides the HTTP status code and returns the updated `Reply`.
 fn (rep: Reply) with_status(code: int) -> Reply {
     var out = rep.clone()
@@ -87,6 +151,9 @@ fn (rep: Reply) with_status(code: int) -> Reply {
 
 /// Converts a `Reply` into a `std/http` `Response`.
 fn (rep: Reply) into_response() -> Response {
+    if let ov = rep.raw_override {
+        return ov.clone()
+    }
     return Response{
         status: rep.status,
         headers: rep.headers.clone(),

@@ -1,0 +1,107 @@
+// static.lu — Safe static file server with MIME detection, ETag, and 304 Not Modified.
+
+import "std/crypto"
+import "std/fs"
+
+/// Maps common file extensions to MIME content types.
+pub fn mime_type_for(path: str) -> str {
+    if path.ends_with(".html") || path.ends_with(".htm") {
+        return "text/html; charset=utf-8"
+    }
+    if path.ends_with(".css") {
+        return "text/css; charset=utf-8"
+    }
+    if path.ends_with(".js") || path.ends_with(".mjs") {
+        return "text/javascript; charset=utf-8"
+    }
+    if path.ends_with(".json") {
+        return "application/json; charset=utf-8"
+    }
+    if path.ends_with(".svg") {
+        return "image/svg+xml"
+    }
+    if path.ends_with(".png") {
+        return "image/png"
+    }
+    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        return "image/jpeg"
+    }
+    if path.ends_with(".webp") {
+        return "image/webp"
+    }
+    if path.ends_with(".ico") {
+        return "image/x-icon"
+    }
+    if path.ends_with(".wasm") {
+        return "application/wasm"
+    }
+    if path.ends_with(".pdf") {
+        return "application/pdf"
+    }
+    if path.ends_with(".txt") || path.ends_with(".md") {
+        return "text/plain; charset=utf-8"
+    }
+    return "application/octet-stream"
+}
+
+/// Rejects path traversal attempts (`..`, backslashes, leading slashes, NUL bytes).
+fn is_safe_rel_path(rel: str) -> bool {
+    if rel.starts_with("/") || rel.contains("\\") || rel.contains("\0") {
+        return false
+    }
+    for seg in rel.split("/") {
+        if seg == ".." {
+            return false
+        }
+    }
+    return true
+}
+
+/// Builds a handler that serves static files under `fs_root` with ETag and 304 support.
+pub fn static_handler(fs_root: str) -> Handler {
+    var root = fs_root
+    if root.ends_with("/") && root.len() > 1 {
+        root = root.slice(0, root.len() - 1)
+    }
+    return fn(r: Req) -> Reply {
+        var rel = r.param("filepath")
+        if rel == "" {
+            rel = "index.html"
+        }
+        if !is_safe_rel_path(rel) {
+            return err_json(400, "invalid static file path")
+        }
+        var full = "{root}/{rel}"
+        let content = fs.read_file(full) or _err {
+            if !rel.ends_with("index.html") {
+                let idx_path = "{full}/index.html"
+                let idx = fs.read_file(idx_path) or _err2 {
+                    return err_json(404, "file not found")
+                }
+                full = idx_path
+                idx
+            } else {
+                return err_json(404, "file not found")
+            }
+        }
+        let hash = crypto.sha256_hex(content)
+        let tag = "W/\"{hash.slice(0, 16)}\""
+        if r.header("if-none-match") == tag {
+            return Reply{
+                status: 304,
+                headers: {"etag": tag, "cache-control": "public, max-age=3600"},
+                body: "",
+                content_type: "",
+                raw_override: none,
+            }
+        }
+        let mime = mime_type_for(full)
+        return Reply{
+            status: 200,
+            headers: {"etag": tag, "cache-control": "public, max-age=3600"},
+            body: content,
+            content_type: mime,
+            raw_override: none,
+        }
+    }
+}

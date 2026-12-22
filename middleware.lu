@@ -1,4 +1,6 @@
-// middleware.lu — Pure functional onion middleware pipeline (`fn(Req, Next) -> Reply`).
+// middleware.lu — Pure functional onion middleware pipeline (`fn(Req, Next) -> Reply`)
+// and production built-in middlewares (logger, recover, security_headers, cors,
+// request_id, basic_auth, jwt_auth, body_limit, etag, cache_control, rate_limit, metrics).
 
 import "std/crypto"
 import "std/metrics"
@@ -19,7 +21,7 @@ fn run_chain(r: Req, middlewares: []Middleware, idx: int, final_handler: own Han
 
 /// Logs every request's method, path, status code, and latency in milliseconds.
 pub fn logger() -> Middleware {
-    return fn(r: Req, next: Next) -> Reply {
+    return fn(r: Req, next: own Next) -> Reply {
         let t0 = time.unix_ms()
         let method = r.method()
         let path = r.path()
@@ -30,9 +32,35 @@ pub fn logger() -> Middleware {
     }
 }
 
+/// Catches panics in downstream handlers/middlewares via task isolation and
+/// returns a clean `500 Internal Server Error` JSON response.
+pub fn recover() -> Middleware {
+    return fn(r: Req, next: own Next) -> Reply {
+        let req_copy = r.clone()
+        let task = spawn {
+            return next(req_copy)
+        }
+        return task.join() or _err {
+            return err_json(500, "internal server error")
+        }
+    }
+}
+
+/// Injects standard Helmet-style HTTP security headers.
+pub fn security_headers() -> Middleware {
+    return fn(r: Req, next: own Next) -> Reply {
+        var rep = next(r)
+        rep = rep.header("x-content-type-options", "nosniff")
+        rep = rep.header("x-frame-options", "DENY")
+        rep = rep.header("referrer-policy", "no-referrer")
+        rep = rep.header("x-xss-protection", "0")
+        return rep
+    }
+}
+
 /// Injects an RFC 9562 UUIDv7 `x-request-id` header and attaches `"request_id"` to `Req`.
 pub fn request_id() -> Middleware {
-    return fn(r: Req, next: Next) -> Reply {
+    return fn(r: Req, next: own Next) -> Reply {
         let existing = r.header("x-request-id")
         let id = if existing != "" { existing } else { crypto.uuid_v7() }
         return next(r.with("request_id", id)).header("x-request-id", id)
@@ -41,7 +69,7 @@ pub fn request_id() -> Middleware {
 
 /// Adds CORS headers and handles `OPTIONS` preflight requests with `204 No Content`.
 pub fn cors(allow_origin: str) -> Middleware {
-    return fn(r: Req, next: Next) -> Reply {
+    return fn(r: Req, next: own Next) -> Reply {
         var rep = if r.method() == "OPTIONS" { no_content() } else { next(r) }
         rep = rep.header("access-control-allow-origin", allow_origin)
         rep = rep.header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -50,20 +78,82 @@ pub fn cors(allow_origin: str) -> Middleware {
     }
 }
 
+/// Rejects requests whose body exceeds `max_bytes` with `413 Payload Too Large`.
+pub fn body_limit(max_bytes: int) -> Middleware {
+    return fn(r: Req, next: own Next) -> Reply {
+        if r.body().len() > max_bytes {
+            return err_json(413, "payload too large")
+        }
+        return next(r)
+    }
+}
+
+/// Computes weak ETags on `200 GET` responses and returns `304 Not Modified`
+/// when `If-None-Match` matches.
+pub fn etag() -> Middleware {
+    return fn(r: Req, next: own Next) -> Reply {
+        let inm = r.header("if-none-match")
+        let method = r.method()
+        let rep = next(r)
+        if method == "GET" && rep.status == 200 && rep.raw_override.is_none() {
+            let hash = crypto.sha256_hex(rep.body)
+            let tag = "W/\"{hash.slice(0, 16)}\""
+            if inm == tag {
+                return Reply{
+                    status: 304,
+                    headers: {"etag": tag},
+                    body: "",
+                    content_type: "",
+                    raw_override: none,
+                }
+            }
+            return rep.header("etag", tag)
+        }
+        return rep
+    }
+}
+
+/// Sets a `Cache-Control` header on successful (`2xx`) responses.
+pub fn cache_control(directive: str) -> Middleware {
+    return fn(r: Req, next: own Next) -> Reply {
+        let rep = next(r)
+        if rep.status >= 200 && rep.status < 300 {
+            return rep.header("cache-control", directive)
+        }
+        return rep
+    }
+}
+
+/// Verifies RFC 7617 HTTP Basic Authentication using constant-time comparison.
+/// On success, attaches `"basic_user"` to `Req`. On failure, returns `401`.
+pub fn basic_auth(username: str, password: str) -> Middleware {
+    let expected = "{username}:{password}"
+    return fn(r: Req, next: own Next) -> Reply {
+        let auth = r.header("authorization")
+        if !auth.starts_with("Basic ") {
+            return err_json(401, "unauthorized").header("www-authenticate", "Basic realm=\"vela\"")
+        }
+        let b64 = auth.slice(6, auth.len()).trim()
+        let decoded = crypto.base64_decode(b64)
+        if crypto.constant_time_eq(decoded, expected) {
+            return next(r.with("basic_user", username))
+        }
+        return err_json(401, "invalid credentials").header("www-authenticate", "Basic realm=\"vela\"")
+    }
+}
+
 /// Verifies `Authorization: Bearer <token>` using HS256 JWT (`std/crypto`).
 /// On success, attaches the decoded JSON payload at `r.get("jwt_payload")`.
 /// On failure, returns `401 Unauthorized`.
 pub fn jwt_auth(secret: str) -> Middleware {
-    return fn(r: Req, next: Next) -> Reply {
-        let auth = r.header("authorization")
-        if !auth.starts_with("Bearer ") {
-            return err_json(401, "missing bearer token")
+    return fn(r: Req, next: own Next) -> Reply {
+        if let token = r.bearer_token() {
+            if let payload = crypto.jwt_verify_hs256(token, secret) {
+                return next(r.with("jwt_payload", payload))
+            }
+            return err_json(401, "invalid or expired token")
         }
-        let token = auth.slice(7, auth.len()).trim()
-        if let payload = crypto.jwt_verify_hs256(token, secret) {
-            return next(r.with("jwt_payload", payload))
-        }
-        return err_json(401, "invalid or expired token")
+        return err_json(401, "missing bearer token")
     }
 }
 
@@ -76,7 +166,7 @@ struct RateState {
 /// Returns `429 Too Many Requests` when exceeded.
 pub fn rate_limit(max_per_sec: int) -> Middleware {
     let state = Mutex(RateState{ window_sec: 0, count: 0 })
-    return fn(r: Req, next: Next) -> Reply {
+    return fn(r: Req, next: own Next) -> Reply {
         let now_sec = time.unix_ms() / 1000
         let allowed = state.with(fn(st: mut RateState) -> bool {
             if st.window_sec != now_sec {
@@ -94,6 +184,20 @@ pub fn rate_limit(max_per_sec: int) -> Middleware {
             return err_json(429, "rate limit exceeded").header("retry-after", "1")
         }
         return next(r)
+    }
+}
+
+/// Ready-to-mount liveness probe handler (`GET /healthz`).
+pub fn healthz() -> Handler {
+    return fn(_r: Req) -> Reply {
+        return json(200, "\{\"status\":\"ok\"\}")
+    }
+}
+
+/// Ready-to-mount readiness probe handler (`GET /readyz`).
+pub fn readyz() -> Handler {
+    return fn(_r: Req) -> Reply {
+        return json(200, "\{\"ready\":true\}")
     }
 }
 
@@ -115,7 +219,7 @@ pub fn new_metrics() -> HttpMetrics {
 fn (m: HttpMetrics) middleware() -> Middleware {
     let counter = m.requests_total.clone()
     let hist = m.latency_ms.clone()
-    return fn(r: Req, next: Next) -> Reply {
+    return fn(r: Req, next: own Next) -> Reply {
         let t0 = time.unix_ms()
         let rep = next(r)
         counter.inc()
