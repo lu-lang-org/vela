@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="vela-grad" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#0f172a"/>
+  <path d="M62 20L102 92H62V20Z" fill="url(#vela-grad)"/>
+  <path d="M54 38L26 92H54V38Z" fill="#93c5fd" fill-opacity="0.85"/>
+  <path d="M22 100C38 108 90 108 106 100" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>
+</svg>

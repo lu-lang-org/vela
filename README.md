@@ -1,18 +1,33 @@
-# Vela
+<div align="center">
+  <img src="assets/logo.svg" alt="Vela web framework logo" width="112" height="112" />
+  <h1>Vela</h1>
+  <p><strong>A fast, ergonomic web framework for the <a href="https://github.com/lu-lang-org/lu">Lu programming language</a>.</strong></p>
+  <p>
+    Immutable <code>Req</code> &middot; Composable <code>Reply</code> &middot; Functional onion middlewares &middot;
+    HTTP/1.1, TLS 1.2/1.3 &amp; HTTP/2 &middot; Zero-socket testing
+  </p>
+  <p>
+    <a href="https://lu-lang-org.github.io/vela/"><strong>Read the Docs</strong></a> &middot;
+    <a href="https://lu-lang-org.github.io/vela/guides/getting-started/">Getting Started</a> &middot;
+    <a href="https://lu-lang-org.github.io/vela/guides/middleware/">Middlewares</a> &middot;
+    <a href="https://github.com/lu-lang-org/lu">Lu Language</a>
+  </p>
+</div>
 
-A fast, complete web framework for the [Lu programming language](https://github.com/lu-lang-org/lu), built on top of Lu's Thread-per-Core `kqueue`/`epoll` HTTP/1.1, TLS 1.2/1.3, and HTTP/2 (`h2`/`h2c`) engine.
+---
 
-## Design
+## Why Vela?
 
-Instead of a mutable Go-style `Context`, Vela separates incoming requests (**`Req`**) from composable outgoing responses (**`Reply`**):
+Instead of a mutable Go-style `Context` bag, Vela embraces Lu's ownership and value semantics by cleanly separating **incoming requests (`Req`)** from **composable outgoing responses (`Reply`)**:
 
-- **`Req`** is immutable-by-default: read `.param("id")`, `.param_int("id")`, `.query("page")`, `.query_int("page")`, `.query_bool("debug")`, `.header("authorization")`, `.bearer_token()`, `.cookie("sid")`, `.form()`, `.client_ip()`, `.body()`, and enrich downstream requests with `r.with("key", val)`.
-- **`Reply`** is a pure composable value: `vela.ok(...)`, `vela.json(200, ...)`, `vela.html(...)`, `vela.no_content()`, `vela.redirect(...)`, `vela.download(...)`, `vela.err_json(...)`, `vela.sse(...)`, `vela.stream(...)`, `vela.ws(...)`, `.header(k, v)`, `.set_cookie(c)`, `.clear_cookie(name)`, `.with_status(code)`.
-- **Middlewares** are clean functional onion layers: `fn(Req, Next) -> Reply`.
+- **`Req` (immutable by default)** — read `.param("id")`, `.param_int("id")`, `.query("page")`, `.query_int("page")`, `.query_bool("debug")`, `.header("authorization")`, `.bearer_token()`, `.cookie("sid")`, `.form()`, `.client_ip()`, `.body()`, and pass enriched values downstream with `r.with("key", val)`.
+- **`Reply` (pure fluent value)** — build responses with `vela.ok(...)`, `vela.json(200, ...)`, `vela.html(...)`, `vela.no_content()`, `vela.redirect(...)`, `vela.download(...)`, `vela.err_json(...)`, `vela.sse(...)`, `vela.stream(...)`, `vela.ws(...)`, and chain `.header(k, v)`, `.set_cookie(c)`, `.clear_cookie(name)`, `.with_status(code)`.
+- **Functional Onion Middlewares** — every layer is simply `fn(Req, own Next) -> Reply`.
+- **Capability-Safe by Construction** — Lu enforces exact `allow [net, fs.read]` grants in `lu.pkg` at compile time.
 
-## Quick Start
+## Install
 
-Add Vela to your `lu.pkg`:
+Add Vela to your project's `lu.pkg`:
 
 ```lu
 package "my-api" version "0.1.0"
@@ -22,7 +37,15 @@ deps {
 }
 ```
 
-Write your server (`main.lu`):
+Then install dependencies:
+
+```sh
+lu pkg install
+```
+
+> Don't have `lu` installed yet? See the [Lu Installation Guide](https://lu-lang-org.github.io/lu/guides/installation/).
+
+## Quick Start
 
 ```lu
 import "vela"
@@ -59,22 +82,38 @@ fn main() -> ! {
 }
 ```
 
-## Full Feature Matrix
+Run it:
+
+```sh
+lu run main.lu
+```
+
+## Feature Matrix
 
 | Area | Features |
 | --- | --- |
-| **Routing** | Static routes, `:param` & typed `param_int`, `*wildcard` catch-all, nested `group()` / `subgroup()`, `routes_list()` / `print_routes()`, automatic `404` & `405` (`Allow` header) |
-| **Request (`Req`)** | Typed `param_int`, `query_int`, `query_bool`, `form()` (`application/x-www-form-urlencoded`), `cookie()` / `cookies()`, `bearer_token()`, `client_ip()`, `is_json()`, `accepts()`, immutable `r.with(k, v)` |
+| **Routing** | Static paths, `:param` & `param_int`, `*wildcard` catch-all, nested `group()` / `subgroup()`, `routes_list()` / `print_routes()`, automatic `404` & `405` (`Allow` header) |
+| **Request (`Req`)** | `param_int`, `query_int`, `query_bool`, `form()` (`application/x-www-form-urlencoded`), `cookie()` / `cookies()`, `bearer_token()`, `client_ip()`, `is_json()`, `accepts()`, immutable `r.with(k, v)` |
 | **Response (`Reply`)** | `ok`, `text`, `json`, `html`, `no_content`, `redirect`, `download` (`Content-Disposition`), `err_json`, RFC 6265 `cookie()` / `set_cookie()` / `clear_cookie()`, `sse()`, `stream()`, `ws()` |
-| **Middlewares** | `recover()` (task-isolated panic recovery), `logger()`, `security_headers()` (Helmet), `request_id()` (UUIDv7), `cors()`, `body_limit()`, `etag()` (`304 Not Modified`), `cache_control()`, `basic_auth()` (constant-time), `jwt_auth()` (HS256), `rate_limit()`, `new_metrics()` (Prometheus), `healthz()` / `readyz()` |
-| **Static Files** | `app.static_dir(prefix, root)` with MIME detection, ETag + `304`, `index.html`, and strict path-traversal rejection |
+| **Built-in Middlewares** | `recover()` (task-isolated panic recovery), `logger()`, `security_headers()` (Helmet), `request_id()` (UUIDv7), `cors()`, `body_limit()` (`413`), `etag()` (`304`), `cache_control()`, `basic_auth()` (constant-time), `jwt_auth()` (HS256), `rate_limit()` (`429`), `new_metrics()` (Prometheus), `healthz()` / `readyz()` |
+| **Static Files** | `app.static_dir(prefix, root)` with MIME detection, ETag + `304 Not Modified`, `index.html`, and strict path-traversal rejection |
 | **Transports** | HTTP/1.1 sharded `kqueue`/`epoll` (`listen`), TLS 1.2/1.3 + HTTP/2 ALPN (`listen_tls`), HTTP/2 cleartext (`listen_h2c`) |
 | **Testing** | Zero-socket in-memory `app.dispatch(vela.test_request(...))` & `test_request_query(...)` |
 
-## Test & Lint
+## Testing & Development
 
 ```sh
 LU_LEAKS=1 lu test .
 lu lint .
 lu fmt --check .
 ```
+
+Run the documentation site locally:
+
+```sh
+cd website && npm install && npm run dev
+```
+
+## License
+
+MIT

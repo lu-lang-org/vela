@@ -1,0 +1,40 @@
+---
+title: Vela Web Framework
+description: A fast, ergonomic web framework for the Lu programming language.
+template: splash
+hero:
+  tagline: Immutable Req, composable Reply, functional onion middlewares, HTTP/1.1 + TLS + HTTP/2, and zero-socket testing — built natively for Lu.
+  image:
+    file: ../../assets/logo.svg
+  actions:
+    - text: Get Started
+      link: /vela/guides/getting-started/
+      icon: right-arrow
+      variant: primary
+    - text: Middleware Catalog
+      link: /vela/guides/middleware/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/lu-lang-org/vela
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Built for Lu from Day One
+
+<CardGrid stagger>
+  <Card title="Immutable Req & Composable Reply" icon="rocket">
+    No mutable Go-style <code>Context</code>. Handlers are clean <code>fn(Req) -&gt; Reply</code> functions with fluent <code>.header()</code> and <code>.set_cookie()</code> chaining.
+  </Card>
+  <Card title="Expressive Routing & Subgroups" icon="list-format">
+    Static paths, typed <code>:param</code> extractors, <code>*wildcard</code> catch-all, nested <code>group().subgroup()</code>, and automatic <code>405 Method Not Allowed</code>.
+  </Card>
+  <Card title="Production Middlewares Included" icon="approve-check">
+    <code>recover()</code>, <code>logger()</code>, <code>security_headers()</code>, <code>cors()</code>, <code>request_id()</code>, <code>etag()</code>, <code>body_limit()</code>, <code>basic_auth()</code>, <code>jwt_auth()</code>, <code>rate_limit()</code>, and Prometheus <code>new_metrics()</code>.
+  </Card>
+  <Card title="HTTP/1.1, TLS & HTTP/2" icon="seti:network">
+    Runs directly on Lu's Thread-per-Core <code>kqueue</code>/<code>epoll</code> engine with native TLS 1.2/1.3, HTTP/2 ALPN, <code>h2c</code>, SSE, chunked streaming, and WebSockets.
+  </Card>
+</CardGrid>
