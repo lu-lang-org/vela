@@ -1,0 +1,2 @@
+# Syntax highlighting for Lu source files on GitHub (until Lu is registered in github-linguist/linguist).
+*.lu linguist-language=Rust
